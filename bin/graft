@@ -97,7 +97,12 @@ _graft_resolve() {
 
 _graft_sync() {
   local worktree="$1" root="$2"
-  rsync -a --delete --exclude='.git' --filter=':- .gitignore' "$worktree/" "$root/"
+  # macOS's bundled openrsync ignores dir-merge filters, so --delete would wipe
+  # ignored root files (node_modules). List ignored paths from git instead.
+  { git -C "$root" ls-files -oi --exclude-standard --directory
+    git -C "$worktree" ls-files -oi --exclude-standard --directory
+  } | sed 's|^|/|' | rsync -a --delete --exclude='.git' --filter=':- .gitignore' \
+      --exclude-from=- "$worktree/" "$root/"
 }
 
 _graft_require() {
