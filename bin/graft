@@ -78,7 +78,12 @@ _graft_spawn() {
   (
     fswatch -o -l 0.5 "$worktree" 2>>"$logfile" | while read -r _; do
       _graft_sync "$worktree" "$root" 2>>"$logfile"
-    done
+    done &
+    # Catch-up: edits made before fswatch's stream went live are never reported.
+    # ponytail: fixed 1s guess, no readiness signal from fswatch
+    sleep 1
+    _graft_sync "$worktree" "$root" 2>>"$logfile"
+    wait
   ) >>"$logfile" 2>&1 &
   disown
   REPLY=$!
