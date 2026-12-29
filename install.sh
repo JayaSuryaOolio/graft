@@ -49,6 +49,53 @@ install_dep() {
   fi
 }
 
+MARKER="# >>> graft >>>"
+END_MARKER="# <<< graft <<<"
+hook_present() { [[ -f "$ZSHRC" ]] && grep -qF "$MARKER" "$ZSHRC"; }
+
+# Replaces the existing hook block in $ZSHRC with this version's. Never edits
+# in place: the new file is built aside and only copied over once it checks
+# out, and the original is kept as $ZSHRC.graft-bak. Anything unexpected
+# (missing, repeated or out-of-order markers) leaves $ZSHRC untouched.
+update_hook() {
+  local manual="Left $ZSHRC untouched — replace the graft block by hand with $REPO_DIR/zshrc-hook.sh"
+  local starts ends tmp
+  starts=$(grep -cxF "$MARKER" "$ZSHRC" || true)
+  ends=$(grep -cxF "$END_MARKER" "$ZSHRC" || true)
+  if [[ "$starts" != 1 || "$ends" != 1 ]]; then
+    echo "Warning: expected exactly one graft block in $ZSHRC. $manual" >&2
+    return 0
+  fi
+  tmp=$(mktemp)
+  if ! awk -v s="$MARKER" -v e="$END_MARKER" -v hook="$REPO_DIR/zshrc-hook.sh" '
+        $0 == s { while ((getline line < hook) > 0) print line; skip = 1; next }
+        $0 == e && skip { skip = 0; replaced = 1; next }
+        !skip { print }
+        END { exit !(replaced && !skip) }
+      ' "$ZSHRC" > "$tmp" || [[ ! -s "$tmp" ]]; then
+    rm -f "$tmp"
+    echo "Warning: could not rewrite the graft block. $manual" >&2
+    return 0
+  fi
+  if cmp -s "$tmp" "$ZSHRC"; then
+    echo "graft hook in $ZSHRC is already up to date"
+  else
+    cp -p "$ZSHRC" "$ZSHRC.graft-bak"
+    # cat, not mv: keeps a symlinked .zshrc (dotfiles repo) and its permissions.
+    cat "$tmp" > "$ZSHRC"
+    echo "Updated graft hook in $ZSHRC (previous file saved as $ZSHRC.graft-bak)"
+  fi
+  rm -f "$tmp"
+}
+
+if [[ -e "$INSTALL_DIR/graft" ]] || hook_present; then
+  read -r -p "graft is already installed. Overwrite it with this version? [y/N] " reply || reply=""
+  case "$reply" in
+    [yY]*) ;;
+    *) echo "Keeping the existing install — nothing changed."; exit 0 ;;
+  esac
+fi
+
 mkdir -p "$INSTALL_DIR"
 install -m 755 "$REPO_DIR/bin/graft" "$INSTALL_DIR/graft"
 echo "Installed graft to $INSTALL_DIR/graft"
@@ -61,9 +108,8 @@ esac
 install_dep fswatch || true
 install_dep rsync || true
 
-MARKER="# >>> graft >>>"
-if [[ -f "$ZSHRC" ]] && grep -qF "$MARKER" "$ZSHRC"; then
-  echo "graft hook already present in $ZSHRC, skipping"
+if hook_present; then
+  update_hook
 else
   { echo ""; cat "$REPO_DIR/zshrc-hook.sh"; } >> "$ZSHRC"
   echo "Added graft chpwd hook to $ZSHRC"
