@@ -4,8 +4,10 @@ _graft_notify() {
   [[ -f "$state_file" ]] || return
   local root worktree pid
   while IFS=$'\t' read -r root worktree pid; do
-    [[ "$PWD" == "$root" ]] || continue
-    kill -0 "$pid" 2>/dev/null && echo "graft running from the worktree $worktree"
+    [[ "$PWD" == "$root" && "$pid" != "-" ]] || continue
+    # Watcher gone (reboot): 'graft list' restarts it from the saved state.
+    kill -0 "$pid" 2>/dev/null || (graft list >/dev/null 2>&1 &)
+    echo "graft running from the worktree $worktree"
   done < "$state_file"
 }
 autoload -Uz add-zsh-hook

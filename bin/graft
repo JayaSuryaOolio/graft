@@ -27,9 +27,9 @@ _graft_load_map() {
 }
 
 _graft_save_map() {
+  # One write + rename: a crash mid-save leaves the old map, never an empty one.
   mkdir -p "$STATE_DIR"
-  : > "$STATE_FILE"
-  (( ${#GRAFT_ROWS} )) && print -rl -- "${GRAFT_ROWS[@]}" > "$STATE_FILE"
+  print -rl -- "${GRAFT_ROWS[@]}" > "$STATE_FILE.$$" && mv -f "$STATE_FILE.$$" "$STATE_FILE"
 }
 
 # Prints the last (active) row for $1, or nothing.
@@ -51,17 +51,41 @@ _graft_drop() {
   GRAFT_ROWS=("${kept[@]}")
 }
 
-_graft_prune_dead() {
-  local row f
-  for row in "${GRAFT_ROWS[@]}"; do
-    f=("${(@ps:\t:)row}")
-    [[ "${f[3]}" == "-" ]] && continue
-    kill -0 "${f[3]}" 2>/dev/null || { _graft_drop "${f[1]}"; _graft_save_map; }
+# True if pid $1 is a live graft watcher (not a pid reused after a reboot).
+_graft_alive() {
+  [[ "$1" != "-" ]] && kill -0 "$1" 2>/dev/null &&
+    [[ "$(ps -o command= -p "$1" 2>/dev/null)" == *graft* ]]
+}
+
+# Loads the map and restarts any watcher that died (reboot, kill), so state
+# survives restarts. Rows whose worktree is gone are dropped.
+_graft_revive() {
+  [[ -f "$STATE_FILE" ]] || { GRAFT_ROWS=(); return 0; }
+  # Serialise concurrent revivers (a terminal restoring many tabs); the lock
+  # is released when this process exits.
+  zmodload zsh/system 2>/dev/null && : >> "$STATE_DIR/lock" &&
+    zsystem flock -t 30 "$STATE_DIR/lock" 2>/dev/null
+  _graft_load_map
+  command -v fswatch >/dev/null 2>&1 || return 0
+  local root top f changed=0
+  for root in "${(@u)GRAFT_ROWS%%$'\t'*}"; do
+    while top=$(_graft_top "$root"); [[ -n "$top" ]]; do
+      f=("${(@ps:\t:)top}")
+      _graft_alive "${f[3]}" && break
+      _graft_drop "$root" "${f[2]}"; changed=1
+      [[ -d "${f[2]}" ]] || continue
+      _graft_spawn "${f[2]}" "$root"
+      GRAFT_ROWS+=("$root"$'\t'"${f[2]}"$'\t'"$REPLY")
+      break
+    done
   done
+  (( changed )) && _graft_save_map
+  return 0
 }
 
 # Kills the watcher with pid $1 and its children.
 _graft_kill() {
+  _graft_alive "$1" || return 0
   pkill -TERM -P "$1" 2>/dev/null
   kill -TERM "$1" 2>/dev/null
   sleep 0.3
@@ -130,7 +154,7 @@ _graft_require() {
 
 _graft_stop_root() {
   local root="$1"
-  _graft_load_map
+  _graft_revive
   local top
   top=$(_graft_top "$root")
   if [[ -z "$top" ]]; then
@@ -196,8 +220,7 @@ cmd_start() {
 
   _graft_require fswatch rsync || return 1
 
-  _graft_load_map
-  _graft_prune_dead
+  _graft_revive
 
   local existing
   existing=$(_graft_top "$root")
@@ -277,8 +300,7 @@ cmd_stop() {
 }
 
 cmd_list() {
-  _graft_load_map
-  _graft_prune_dead
+  _graft_revive
   if (( ${#GRAFT_ROWS} == 0 )); then
     echo "no graft instances running"
     return 0
